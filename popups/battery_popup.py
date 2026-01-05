@@ -18,6 +18,15 @@ from widgets.myui.components.widgets import SliderRow
 from widgets.myui import AppWindow  
 from widgets.myui.base_window import QuickApp
 
+# --- Configuration ---
+POPUP_GEOMETRY = {
+    "width": 350,
+    "height": -1,
+    "x": 1200,
+    "y": 40
+}
+# -------------------
+
 
 class BatteryPopup(AppWindow):
     """Battery charging limit control popup using MyUI components."""
@@ -28,8 +37,8 @@ class BatteryPopup(AppWindow):
         super().__init__(
             app=app, 
             title="Battery Charging Limit",
-            width=350,
             window_tag=window_tag,
+            **POPUP_GEOMETRY,
             **kwargs
         )
         

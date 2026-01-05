@@ -2,69 +2,76 @@
 Theming module for MyUI
 ======================
 
-Handles loading CSS from various sources and applying themes to GTK applications.
-Automatically detects and loads your Waybar colors.css or provides fallbacks.
+Handles loading CSS and applying GTK themes to applications.
+Ensures consistency with the system-wide GTK theme.
 """
 
 import sys
 from pathlib import Path
 
 import gi
-from gi.repository import Gtk, Gdk
+from gi.repository import Gtk, Gdk, Adw
 gi.require_version('Gtk', '4.0')
+gi.require_version('Adw', '1')
 
 def _find_colors_css():
     """Find colors.css in multiple possible locations."""
-    possible_paths = [
-        Path(__file__).parent.parent / 'colors.css',  # Local waybar_popups colors.css (highest priority)
+    candidates = [
+        Path(__file__).parent.parent.parent / 'colors.css',  # Local waybar_popups colors.css (highest priority)
         Path.home() / '.config' / 'waybar' / 'colors.css',  # Waybar colors.css (fallback)
         Path.cwd() / 'colors.css',  # Current working directory
     ]
     
-    for path in possible_paths:
+    for path in candidates:
         if path.exists():
             return path
     return None
 
 def _get_full_css() -> str:
-    """Finds Waybar colors and merges them with default widget styles."""
-    waybar_css = ""
-    fallback_css = """
-    /* --- Fallback Colors (Catppuccin-inspired) --- */
-    @define-color background #1e1e2e;
-    @define-color surface_container #282a36;
-    @define-color surface_variant #45475a;
-    @define-color primary #89b4fa;
-    @define-color on_surface #cdd6f4;
-    @define-color on_primary #1e1e2e;
-    @define-color error #f38ba8;
-    @define-color on_error #1e1e2e;
-    @define-color outline #6c7086;
-    """
+    """Provides layout and transparency rules, relying on GTK theme for colors."""
     
-    try:
-        colors_file = _find_colors_css()
-        if colors_file:
-            waybar_css = colors_file.read_text()
-            print(f"DEBUG: Loaded colors from {colors_file}", file=sys.stderr)
-        else:
-            print("DEBUG: No colors.css found, using fallback", file=sys.stderr)
-    except Exception as e:
-        print(f"DEBUG: Could not read colors CSS, using fallback. Error: {e}", file=sys.stderr)
-
-    # Widget-specific styling that works with any color scheme
+    # We only define layout and transparency here. 
+    # Colors are inherited from the system GTK theme.
     widget_css = """
     /* --- Window Styling --- */
     window {
-        background-color: alpha(@surface_container, 0.9);
         border-radius: 14px;
-        border: 1px solid rgba(0, 0, 0, 0.2);
+        border: 1px solid @borders;
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
     }
-    
-    /* --- Typography --- */
+
+    /* Reset backgrounds for containers to avoid white holes/color blocks */
+    scrolledwindow, viewport, list, listbox, listboxrow, calendar, .loading-widget,
+    .view, .frame, .list-widget {
+        background-color: transparent;
+        box-shadow: none;
+        border: none;
+    }
+
+    /* DEBUG: Force specific colors and remove ALL theme interference */
+    .popup-colored-list,
+    .popup-colored-list .list-container,
+    .popup-colored-list .list-widget {
+        background-color: #00ff00 !important;
+        background-image: none !important;
+        background: #00ff00 !important;
+        box-shadow: none !important;
+        border: none !important;
+        color: #ff0000 !important;
+    }
+
+    /* Force labels to use the red color */
+    .popup-colored-list label,
+    .popup-colored-list .icon-label, 
+    .popup-colored-list .title-label, 
+    .popup-colored-list .subtitle-label {
+        color: #ff0000 !important;
+        text-shadow: none !important;
+        opacity: 1 !important;
+    }
+
+    /* Calendar styling */
     label {
-        color: @on_surface;
         font-family: "Inter", "SF Pro Display", sans-serif;
         font-size: 11pt;
     }
@@ -72,84 +79,53 @@ def _get_full_css() -> str:
     .icon-label {
         font-family: "IosevkaTerm Nerd Font Mono", "Symbols Nerd Font", monospace;
         font-size: 14pt;
-        color: @primary;
+        color: @theme_selected_bg_color;
     }
     
     .title-label {
         font-size: 13pt;
         font-weight: 600;
-        color: @on_surface;
     }
     
     .subtitle-label {
         font-size: 10pt;
-        color: @outline;
+        opacity: 0.7;
     }
     
-    /* --- Slider Styling (High Specificity) --- */
-    window scale {
-        border: none;
-        background: none;
+    /* Ensure internal labels in buttons inherit button state colors */
+    button label {
+        color: inherit;
     }
-
+    
+    /* --- Slider Styling --- */
     window scale trough {
-        background-color: @surface_variant;
         border-radius: 8px;
         min-height: 10px;
-        border: 1px solid rgba(0, 0, 0, 0.1);
+        border: 1px solid @borders;
     }
 
     window scale highlight {
-        background-color: @primary;
+        background-color: @theme_selected_bg_color;
         border-radius: 8px;
     }
 
-    /* Target the circular handle */
     window scale slider {
-        background-color: @primary;
-        border: 2px solid @on_primary;
+        background-color: @theme_selected_bg_color;
+        border: 2px solid @theme_bg_color;
         border-radius: 50%;
         min-width: 18px;
         min-height: 18px;
-        margin: -6px; /* Adjusts handle position */
+        margin: -6px;
     }
 
-    window scale slider:hover {
-        box-shadow: 0 0 0 4px alpha(@primary, 0.3); /* Creates a glow effect on hover */
+    /* --- List and Row Styling --- 
+    list, listbox, listboxrow, .list-item {
+        color: inherit;
     }
 
-    /* Hides the default GTK indicator, we use our own 'slider' style */
-    window scale indicator {
-        background-image: none;
-        border: none;
-    }
-    
-    /* --- Button Styling --- */
-    button {
-        background-color: @surface_variant;
-        border: 1px solid @outline;
-        border-radius: 8px;
-        padding: 8px 16px;
-        color: @on_surface;
-        font-family: "Inter", sans-serif;
-        font-size: 10pt;
-    }
-    
-    button:hover {
-        background-color: @primary;
-        color: @on_primary;
-    }
-    
-    button.destructive {
-        background-color: #f38ba8;
-        color: #1e1e2e;
-        border-color: #f38ba8;
-    }
-    
-    /* --- List and Row Styling --- */
     .info-row {
         padding: 8px 0;
-        border-bottom: 1px solid @outline;
+        border-bottom: 1px solid @borders;
     }
     
     .info-row:last-child {
@@ -157,20 +133,37 @@ def _get_full_css() -> str:
     }
     """
     
-    # Combine colors with widget styling
-    if waybar_css:
-        return waybar_css + widget_css
-    else:
-        return fallback_css + widget_css
+    return widget_css
 
 def apply_theme():
     """Applies the combined CSS to the entire application."""
-    css_provider = Gtk.CssProvider()
-    css_provider.load_from_string(_get_full_css())
+    # Ensure Adwaita respects the system color scheme (Light/Dark)
+    style_manager = Adw.StyleManager.get_default()
+    style_manager.set_color_scheme(Adw.ColorScheme.DEFAULT)
+
+    display = Gdk.Display.get_default()
+    
+    # 1. Load Custom Colors (colors.css)
+    colors_file = _find_colors_css()
+    if colors_file:
+        try:
+            color_provider = Gtk.CssProvider()
+            color_provider.load_from_path(str(colors_file))
+            Gtk.StyleContext.add_provider_for_display(
+                display, 
+                color_provider, 
+                Gtk.STYLE_PROVIDER_PRIORITY_USER
+            )
+        except Exception as e:
+            print(f"DEBUG: Could not read colors CSS: {e}", file=sys.stderr)
+
+    # 2. Load Widget Styles
+    widget_provider = Gtk.CssProvider()
+    widget_provider.load_from_string(_get_full_css())
     Gtk.StyleContext.add_provider_for_display(
-        Gdk.Display.get_default(), 
-        css_provider, 
-        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        display, 
+        widget_provider, 
+        Gtk.STYLE_PROVIDER_PRIORITY_USER
     )
 
 def get_css_string() -> str:
