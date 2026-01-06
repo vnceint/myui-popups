@@ -21,6 +21,15 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from widgets.myui import AppWindow, QuickApp, ListWidget, LoadingWidget, ButtonRow, ToggleRow, run_async
 
+# --- Configuration ---
+POPUP_GEOMETRY = {
+    "width": 380,
+    "height": 520,
+    "x": 1200,
+    "y": 40
+}
+# -------------------
+
 # Import Bleak for modern bluetooth functionality
 try:
     from bleak import BleakScanner, BleakClient
@@ -239,14 +248,54 @@ class BluetoothManager:
     def connect_device(self, mac: str) -> bool:
         """Connect to a device."""
         try:
+            # Ensure scan is off and device trusted
+            subprocess.run(["bluetoothctl", "scan", "off"], capture_output=True, timeout=5)
+            subprocess.run(["bluetoothctl", "trust", mac], capture_output=True, timeout=5)
+            
             result = subprocess.run(
                 ["bluetoothctl", "connect", mac],
                 capture_output=True,
                 text=True,
-                timeout=15
+                timeout=20
             )
+            
+            if result.returncode != 0:
+                # Handle missing key error by re-pairing
+                output = (result.stdout + result.stderr).lower()
+                if "br-connection-key-missing" in output or "connection failed" in output:
+                    with open("/tmp/bluetooth_debug.log", "a") as f:
+                        f.write(f"Attempting auto-repair for {mac}\n")
+                        
+                    self.show_notification(f"Re-pairing {mac}...")
+                    subprocess.run(["bluetoothctl", "remove", mac], capture_output=True, timeout=10)
+                    
+                    # Scan longer to find it
+                    try:
+                        subprocess.run(["bluetoothctl", "scan", "on"], timeout=10)
+                    except subprocess.TimeoutExpired:
+                        pass # Expected
+                        
+                    # Try to pair
+                    pair_res = subprocess.run(["bluetoothctl", "pair", mac], capture_output=True, timeout=25)
+                    
+                    # Trust and Connect
+                    subprocess.run(["bluetoothctl", "trust", mac], capture_output=True, timeout=5)
+                    conn_res = subprocess.run(["bluetoothctl", "connect", mac], capture_output=True, timeout=15)
+                    
+                    subprocess.run(["bluetoothctl", "scan", "off"], capture_output=True, timeout=5)
+                    
+                    # Log result
+                    with open("/tmp/bluetooth_debug.log", "a") as f:
+                        f.write(f"Repair result: Pair={pair_res.returncode}, Connect={conn_res.returncode}\n")
+                        f.write(f"Pair out: {pair_res.stdout}\nConn out: {conn_res.stdout}\n")
+                else:
+                    with open("/tmp/bluetooth_debug.log", "a") as f:
+                        f.write(f"Connect failed for {mac}: {result.stdout}\n{result.stderr}\n")
+                    
             return result.returncode == 0
-        except Exception:
+        except Exception as e:
+            with open("/tmp/bluetooth_debug.log", "a") as f:
+                f.write(f"Connect exception for {mac}: {e}\n")
             return False
             
     def disconnect_device(self, mac: str) -> bool:
@@ -309,14 +358,16 @@ class BluetoothPopup(AppWindow):
     def __init__(self, app, **kwargs):
         # Extract window_tag and pass other kwargs to parent
         window_tag = kwargs.pop('window_tag', 'bluetooth')
+        # Merge geometry with kwargs, letting kwargs override defaults
+        init_kwargs = POPUP_GEOMETRY.copy()
+        init_kwargs.update(kwargs)
+        
         super().__init__(
             app=app,
             title="Bluetooth Manager",
             window_tag=window_tag,
-            width=380,
-            height=520,
             close_on_focus_loss=True,
-            **kwargs
+            **init_kwargs
         )
         
         self.bt_manager = BluetoothManager()
@@ -329,16 +380,15 @@ class BluetoothPopup(AppWindow):
         
     def setup_ui(self):
         """Set up the UI components."""
+        # Add standard title
+        self.add_title("Bluetooth Manager", "Manage devices")
+
         # Header with power control
         self.setup_power_control()
         self.main_box.append(Gtk.Separator())
         
         # Control buttons
         self.setup_control_buttons()
-        self.main_box.append(Gtk.Separator())
-        
-        # Scan progress
-        self.setup_scan_progress()
         self.main_box.append(Gtk.Separator())
         
         # Device lists
@@ -381,14 +431,6 @@ class BluetoothPopup(AppWindow):
         )
         self.main_box.append(button_row)
         
-    def setup_scan_progress(self):
-        """Set up scan progress indicator."""
-        self.loading_widget = LoadingWidget(
-            text="Ready to scan",
-            show_spinner=False
-        )
-        self.main_box.append(self.loading_widget)
-        
     def setup_device_lists(self):
         """Set up paired and discoverable device lists."""
         # Paired devices
@@ -410,9 +452,6 @@ class BluetoothPopup(AppWindow):
     def on_power_toggle(self, switch, state):
         """Handle bluetooth power toggle."""
         if self.bt_manager.set_bluetooth_power(state):
-            status = "enabled" if state else "disabled"
-            self.show_notification(f"Bluetooth {status}")
-            
             # Update UI based on power state
             self.scan_btn.set_sensitive(state)
             self.refresh_button.set_sensitive(state)
@@ -424,7 +463,6 @@ class BluetoothPopup(AppWindow):
                 self.paired_list.clear_items()
                 self.discoverable_list.clear_items()
         else:
-            self.show_notification("Failed to change bluetooth power")
             # Revert switch state
             switch.set_active(not state)
             
@@ -433,6 +471,8 @@ class BluetoothPopup(AppWindow):
         if self.scanning_active:
             self.stop_scan()
         else:
+            # Prevent window from closing while scan is active
+            self.can_close_on_focus_loss = False
             self.start_scan()
             
     def start_scan(self):
@@ -441,14 +481,14 @@ class BluetoothPopup(AppWindow):
             return
             
         if not self.bt_manager.bleak_available:
-            self.show_notification("Bleak not available, cannot scan")
             return
+
+        self.disable_autoclose()
             
         # Update UI
         self.scanning_active = True
         self.scan_btn.set_label("Stop Scan")
-        self.loading_widget.set_spinning(True)
-        self.loading_widget.set_text("Scanning for devices...")
+        self.show_notification("Scanning for devices...")
         
         # Clear previous discoverable devices
         self.discoverable_devices = []
@@ -469,35 +509,25 @@ class BluetoothPopup(AppWindow):
             from widgets.myui import cancel_async
             cancel_async(self.current_scan_thread)
             self.current_scan_thread = None
+        
+        self.enable_autoclose()
             
         # Reset UI
         self.scanning_active = False
         self.scan_btn.set_label("Start Scan")
-        self.loading_widget.set_spinning(False)
-        self.loading_widget.set_text("Scan stopped")
         
     def on_scan_progress(self, event_type, *args):
         """Handle scan progress updates."""
         if event_type == "progress":
-            progress, status = args
-            # Ensure UI updates happen on main thread
-            from gi.repository import GLib
-            GLib.idle_add(self._update_progress_text, status)
+            pass # Ignore text progress
         elif event_type == "device_found":
             devices_list, status = args
-            # Ensure UI updates happen on main thread
             from gi.repository import GLib
-            GLib.idle_add(self._update_device_list_safe, devices_list, status)
+            GLib.idle_add(self._update_device_list_safe, devices_list)
     
-    def _update_progress_text(self, status):
-        """Safely update progress text on main thread."""
-        self.loading_widget.set_text(status)
-        return False  # Don't repeat
-        
-    def _update_device_list_safe(self, devices_list, status):
+    def _update_device_list_safe(self, devices_list):
         """Safely update device list on main thread."""
         try:
-            self.loading_widget.set_text(status)
             self.discoverable_devices = devices_list
             self.update_discoverable_list()
         except Exception as e:
@@ -506,27 +536,26 @@ class BluetoothPopup(AppWindow):
             
     def on_scan_complete(self, result):
         """Handle scan completion."""
+        self.enable_autoclose()
         self.current_scan_thread = None
         self.scanning_active = False
         self.scan_btn.set_label("Start Scan")
-        self.loading_widget.set_spinning(False)
         
         if result["success"]:
             self.discoverable_devices = result["devices"]
             self.update_discoverable_list()
-            
-            self.loading_widget.set_text(f"Scan complete! Found {result['total_found']} devices")
+            self.show_notification(f"Scan complete. Found {result['total_found']} devices.")
         else:
             error = result.get("error", "Unknown error")
-            self.loading_widget.set_text(f"Scan failed: {error}")
+            self.show_notification(f"Scan failed: {error}")
             
     def on_scan_error(self, error):
         """Handle scan errors."""
+        self.enable_autoclose()
         self.current_scan_thread = None
         self.scanning_active = False
         self.scan_btn.set_label("Start Scan")
-        self.loading_widget.set_spinning(False)
-        self.loading_widget.set_text(f"Scan error: {error}")
+        self.show_notification(f"Scan error: {error}")
         
     def refresh_device_lists(self, button=None):
         """Refresh both paired and discoverable device lists."""
@@ -584,10 +613,12 @@ class BluetoothPopup(AppWindow):
             
     def on_paired_device_clicked(self, row, device: BluetoothDevice):
         """Handle paired device selection (connect/disconnect)."""
-        # Show progress
+        if self.scanning_active:
+            self.stop_scan()
+            
+        self.disable_autoclose()
         action = "Disconnecting" if device.connected else "Connecting"
-        self.loading_widget.set_spinning(True)
-        self.loading_widget.set_text(f"{action} {device.name}...")
+        self.show_notification(f"{action} {device.name}...")
         
         # Connect/disconnect in background to avoid UI freeze
         def connection_worker():
@@ -597,21 +628,17 @@ class BluetoothPopup(AppWindow):
                 return self.bt_manager.connect_device(device.mac)
         
         def on_connection_success(success):
-            self.loading_widget.set_spinning(False)
+            self.enable_autoclose()
             if success:
-                action = "Disconnected from" if device.connected else "Connected to"
-                self.show_notification(f"{action} {device.name}")
+                action = "Disconnected" if device.connected else "Connected"
+                self.show_notification(f"{action}: {device.name}")
                 self.refresh_device_lists()
-                self.loading_widget.set_text("Ready to scan")
             else:
-                action = "disconnect from" if device.connected else "connect to"
-                self.show_notification(f"Failed to {action} {device.name}")
-                self.loading_widget.set_text("Connection failed")
+                self.show_notification("Connection failed")
         
         def on_connection_error(error):
-            self.loading_widget.set_spinning(False)
-            self.show_notification(f"Connection error: {error}")
-            self.loading_widget.set_text("Connection failed")
+            self.enable_autoclose()
+            self.show_notification(f"Error: {error}")
         
         run_async(
             target_func=connection_worker,
@@ -622,28 +649,24 @@ class BluetoothPopup(AppWindow):
         
     def on_paired_device_right_clicked(self, row, device: BluetoothDevice):
         """Handle right-click on paired device (unpair)."""
-        # Show unpair progress
-        self.loading_widget.set_spinning(True)
-        self.loading_widget.set_text(f"Unpairing {device.name}...")
+        self.disable_autoclose()
+        self.show_notification(f"Unpairing {device.name}...")
         
         # Unpair in background
         def unpair_worker():
             return self.bt_manager.unpair_device(device.mac)
         
         def on_unpair_success(success):
-            self.loading_widget.set_spinning(False)
+            self.enable_autoclose()
             if success:
                 self.show_notification(f"Unpaired {device.name}")
                 self.refresh_device_lists()
-                self.loading_widget.set_text("Ready to scan")
             else:
                 self.show_notification(f"Failed to unpair {device.name}")
-                self.loading_widget.set_text("Unpair failed")
         
         def on_unpair_error(error):
-            self.loading_widget.set_spinning(False)
+            self.enable_autoclose()
             self.show_notification(f"Unpair error: {error}")
-            self.loading_widget.set_text("Unpair failed")
         
         run_async(
             target_func=unpair_worker,
@@ -654,31 +677,27 @@ class BluetoothPopup(AppWindow):
                 
     def on_discoverable_device_clicked(self, row, device: BluetoothDevice):
         """Handle discoverable device selection (pair)."""
-        # Show pairing progress
-        self.loading_widget.set_spinning(True)
-        self.loading_widget.set_text(f"Pairing with {device.name}...")
+        self.disable_autoclose()
+        self.show_notification(f"Pairing with {device.name}...")
         
         # Pair in background (this can take time)
         def pair_worker():
             return self.bt_manager.pair_device(device.mac)
             
         def on_pair_success(success):
-            self.loading_widget.set_spinning(False)
+            self.enable_autoclose()
             if success:
                 self.show_notification(f"Paired with {device.name}")
                 self.refresh_device_lists()
                 # Remove from discoverable list
                 self.discoverable_devices = [d for d in self.discoverable_devices if d.mac != device.mac]
                 self.update_discoverable_list()
-                self.loading_widget.set_text("Ready to scan")
             else:
                 self.show_notification(f"Failed to pair with {device.name}")
-                self.loading_widget.set_text("Pairing failed")
                 
         def on_pair_error(error):
-            self.loading_widget.set_spinning(False)
+            self.enable_autoclose()
             self.show_notification(f"Pairing error: {error}")
-            self.loading_widget.set_text("Pairing failed")
             
         run_async(
             target_func=pair_worker,
@@ -723,14 +742,14 @@ class BluetoothPopup(AppWindow):
         """Open blueman-manager for advanced configuration."""
         try:
             subprocess.Popen(["blueman-manager"])
-            self.show_notification("Opening Blueman Manager")
         except Exception as e:
-            self.show_notification(f"Failed to open Blueman Manager: {e}")
+            pass
 
 
 if __name__ == "__main__":
     app = QuickApp(
         application_id="com.myui.bluetooth",
-        window_class=BluetoothPopup
+        window_class=BluetoothPopup,
+        window_tag="bluetooth"
     )
     app.run()

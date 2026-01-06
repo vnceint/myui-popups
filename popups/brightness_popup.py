@@ -18,6 +18,15 @@ from widgets.myui.components.widgets import SliderRow, ToggleRow
 from widgets.myui import AppWindow  
 from widgets.myui.base_window import QuickApp
 
+# --- Configuration ---
+POPUP_GEOMETRY = {
+    "width": 350,
+    "height": -1,
+    "x": 1200,
+    "y": 40
+}
+# -------------------
+
 
 class BrightnessPopup(AppWindow):
     """Clean brightness control popup using MyUI components."""
@@ -25,13 +34,16 @@ class BrightnessPopup(AppWindow):
     def __init__(self, app, **kwargs):
         # Extract window_tag and pass other kwargs to parent
         window_tag = kwargs.pop('window_tag', 'brightness')
+        # Merge geometry with kwargs, letting kwargs override defaults
+        init_kwargs = POPUP_GEOMETRY.copy()
+        init_kwargs.update(kwargs)
+        
         super().__init__(
             app=app, 
             title="Brightness Control",
-            width=350,
             window_tag=window_tag,
             close_on_focus_loss=True,  # Keep open for fine adjustments
-            **kwargs
+            **init_kwargs
         )
         
         # Add title

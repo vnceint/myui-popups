@@ -16,6 +16,15 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from widgets.myui import AppWindow, SliderRow, ToggleRow, ButtonRow, QuickApp
 
+# --- Configuration ---
+POPUP_GEOMETRY = {
+    "width": 320,
+    "height": -1,
+    "x": 1200,
+    "y": 40
+}
+# -------------------
+
 
 class VolumePopup(AppWindow):
     """Volume control popup with mute toggle and preset buttons."""
@@ -23,13 +32,16 @@ class VolumePopup(AppWindow):
     def __init__(self, app, **kwargs):
         # Extract window_tag and pass other kwargs to parent
         window_tag = kwargs.pop('window_tag', 'volume')
+        # Merge geometry with kwargs, letting kwargs override defaults
+        init_kwargs = POPUP_GEOMETRY.copy()
+        init_kwargs.update(kwargs)
+        
         super().__init__(
             app=app, 
             title="Volume Control",
-            width=320,
             window_tag=window_tag,
             close_on_focus_loss=True,
-            **kwargs
+            **init_kwargs
         )
         
         # Add title

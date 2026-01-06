@@ -14,6 +14,20 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Gtk, Adw, GLib
 
+# Try to import GtkLayerShell
+try:
+    gi.require_version('Gtk4LayerShell', '1.0')
+    from gi.repository import Gtk4LayerShell as GtkLayerShell
+    HAS_LAYER_SHELL = True
+except (ValueError, ImportError):
+    print("---", file=sys.stderr)
+    print("WARNING: python-gobject and gtk-layer-shell not found.", file=sys.stderr)
+    print("Popups may not be positioned correctly and will behave like normal windows.", file=sys.stderr)
+    print("For proper popup behavior on Wayland, please install it.", file=sys.stderr)
+    print("e.g., sudo pacman -S python-gobject gtk-layer-shell", file=sys.stderr)
+    print("---", file=sys.stderr)
+    HAS_LAYER_SHELL = False
+
 from . import theming
 
 
@@ -21,7 +35,9 @@ class AppWindow(Adw.ApplicationWindow):
     """A base window for all our popups with automatic theming and behavior."""
     
     def __init__(self, app, title: str = "MyUI Popup", width: int = 350, height: int = -1,
-                 close_on_focus_loss: bool = True, window_tag: str = "popup"):
+                 x: Optional[int] = None, y: Optional[int] = None,
+                 close_on_focus_loss: bool = True, window_tag: str = "popup",
+                 monitor: Optional[str] = None, anchor_x: str = "left"):
         super().__init__(application=app)
         
         # Apply the centralized theme
@@ -29,28 +45,55 @@ class AppWindow(Adw.ApplicationWindow):
 
         # Standard popup configuration
         self.set_decorated(False)
+        self.set_resizable(False)
         self.set_default_size(width, height)  # -1 means auto-size height
         self.set_title(title)
         
         # Set window tag for Hyprland window management
         self._set_window_tag(window_tag)
-        
-        # Set window tag for Hyprland window management
-        self._set_window_tag(window_tag)
+
+        # --- GTK Layer Shell for proper popup behavior on Wayland ---
+        if HAS_LAYER_SHELL:
+            GtkLayerShell.init_for_window(self)
+            GtkLayerShell.set_layer(self, GtkLayerShell.Layer.TOP)
+            GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.ON_DEMAND)
+            
+            # Explicitly set monitor if provided
+            if monitor:
+                display = Gtk.Widget.get_display(self) # Safer than get_default()
+                if display:
+                    monitors = display.get_monitors()
+                    for i in range(monitors.get_n_items()):
+                        m = monitors.get_item(i)
+                        if m.get_connector() == monitor:
+                            GtkLayerShell.set_monitor(self, m)
+                            break
+            
+            if x is not None and y is not None:
+                GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, y)
+                
+                if anchor_x == "right":
+                    GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.RIGHT, True)
+                    GtkLayerShell.set_margin(self, GtkLayerShell.Edge.RIGHT, x)
+                else:
+                    GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, True)
+                    GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, x)
+        else:
+            # Fallback for non-Wayland or if gtk-layer-shell is not installed
+            if x is not None and y is not None:
+                # self.move() is not reliable on many WMs, especially Wayland.
+                # The warning above is the best we can do.
+                pass
         
         # --- Stability Improvement: Focus Loss Grace Period ---
-        self._close_timeout_id = None
-        self._can_close_on_focus_loss = False # Disabled by default
-        
-        # Optional: Close window when it loses focus (with timeout to prevent instant close)
+        self.close_timeout_id = None
+        self.focus_controller = None
         if close_on_focus_loss:
-            event_controller = Gtk.EventControllerFocus()
-            event_controller.connect("leave", self.on_focus_leave)
-            event_controller.connect("enter", self.on_focus_enter)
-            self.add_controller(event_controller)
-            # Enable closing after a 200ms grace period
-            GLib.timeout_add(200, self.enable_focus_loss_close)
-        
+            self.focus_controller = Gtk.EventControllerFocus()
+            self.focus_controller.connect("leave", self.on_focus_leave)
+            self.add_controller(self.focus_controller)
+
         # Set up default content container with padding
         self.main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
         self.main_box.set_margin_top(20)
@@ -59,44 +102,35 @@ class AppWindow(Adw.ApplicationWindow):
         self.main_box.set_margin_end(20)
         self.set_content(self.main_box)
 
-    def enable_focus_loss_close(self):
-        """Callback to enable the focus-loss-close behavior after a grace period."""
-        self._can_close_on_focus_loss = True
-        return GLib.SOURCE_REMOVE # Prevents the timer from running again
+    def enable_autoclose(self):
+        """Adds the focus controller back to the window."""
+        if self.focus_controller and not self.focus_controller.get_widget():
+            self.add_controller(self.focus_controller)
+
+    def disable_autoclose(self):
+        """Removes the focus controller from the window."""
+        if self.focus_controller and self.focus_controller.get_widget():
+            self.remove_controller(self.focus_controller)
 
     def _set_window_tag(self, tag: str):
         """Set a window tag for Hyprland window management."""
-        try:
-            # The application ID is already set by the QuickApp when window_tag is provided
-            # We can also set window properties that Hyprland can use
-            print(f"DEBUG: Window tag '{tag}' set for Hyprland (app_id: myui.{tag})", file=sys.stderr)
-        except Exception as e:
-            print(f"DEBUG: Could not set window tag: {e}", file=sys.stderr)
+        # This is used by Hyprland's window rules to apply styles.
+        # e.g., windowrulev2 = float,app_id:^(myui\.network)$
+        pass
 
     def on_focus_leave(self, controller):
         """Start timeout to close window when it loses focus."""
-        if not self._can_close_on_focus_loss:
-            return
-            
-        # Cancel any existing timeout
-        if hasattr(self, '_close_timeout_id') and self._close_timeout_id:
-            GLib.source_remove(self._close_timeout_id)
+        if self.close_timeout_id:
+            GLib.source_remove(self.close_timeout_id)
         
-        # Set timeout to close after 500ms of no focus
-        self._close_timeout_id = GLib.timeout_add(500, self._close_timeout)
-    
-    def on_focus_enter(self, controller):
-        """Cancel close timeout when focus returns."""
-        # Cancel the close timeout if focus returns
-        if hasattr(self, '_close_timeout_id') and self._close_timeout_id:
-            GLib.source_remove(self._close_timeout_id)
-            self._close_timeout_id = None
-    
-    def _close_timeout(self):
-        """Close the window after timeout."""
-        self.close()
-        self._close_timeout_id = None
-        return GLib.SOURCE_REMOVE
+        self.close_timeout_id = GLib.timeout_add(300, self.close)
+
+    def close(self):
+        # Override close to ensure the timeout is cancelled
+        if self.close_timeout_id:
+            GLib.source_remove(self.close_timeout_id)
+            self.close_timeout_id = None
+        super().close()
     
     def add_widget(self, widget: Gtk.Widget):
         """Add a widget to the main container."""

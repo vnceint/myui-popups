@@ -15,19 +15,31 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from widgets.myui import (AppWindow, SliderRow, ButtonRow, InfoRow, ToggleRow, 
                          ProgressRow, ListWidget, TabWidget, LoadingWidget, QuickApp)
 
+# --- Configuration ---
+POPUP_GEOMETRY = {
+    "width": 450,
+    "height": 550,
+    "x": 1200,
+    "y": 40
+}
+# -------------------
+
 
 class WidgetShowcase(AppWindow):
     """Complete showcase of all MyUI widgets."""
 
     def __init__(self, app, **kwargs):
         window_tag = kwargs.pop('window_tag', 'showcase')
+        # Merge geometry with kwargs, letting kwargs override defaults
+        init_kwargs = POPUP_GEOMETRY.copy()
+        init_kwargs.update(kwargs)
+
         super().__init__(
             app=app,
             title="MyUI Widget Showcase",
-            width=450,
-            height=550,
             window_tag=window_tag,
-            **kwargs
+            close_on_focus_loss=True,
+            **init_kwargs
         )
 
         self.add_title("MyUI Framework", "Complete widget demonstration")

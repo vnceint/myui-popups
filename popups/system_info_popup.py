@@ -18,6 +18,15 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from widgets.myui import AppWindow, InfoRow, ProgressRow, ButtonRow
 from widgets.myui.base_window import QuickApp
 
+# --- Configuration ---
+POPUP_GEOMETRY = {
+    "width": 380,
+    "height": -1,
+    "x": 1200,
+    "y": 40
+}
+# -------------------
+
 
 class SystemInfoPopup(AppWindow):
     """System information popup with live data."""
@@ -25,13 +34,16 @@ class SystemInfoPopup(AppWindow):
     def __init__(self, app, **kwargs):
         # Extract window_tag and pass other kwargs to parent
         window_tag = kwargs.pop('window_tag', 'systeminfo')
+        # Merge geometry with kwargs, letting kwargs override defaults
+        init_kwargs = POPUP_GEOMETRY.copy()
+        init_kwargs.update(kwargs)
+        
         super().__init__(
             app=app, 
             title="System Information",
-            width=380,
-            close_on_focus_loss=False,  # Keep open for viewing
+            close_on_focus_loss=True,  # Keep open for viewing
             window_tag=window_tag,
-            **kwargs
+            **init_kwargs
         )
         
         # Add title

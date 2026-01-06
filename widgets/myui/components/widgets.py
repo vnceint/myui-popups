@@ -248,7 +248,8 @@ class ListWidget(Gtk.Box):
         self.list_box = Gtk.ListBox()
         self.list_box.set_selection_mode(Gtk.SelectionMode.NONE)
         self.list_box.add_css_class("list-widget")
-        
+        #self.list_box.add_css_class("view")
+
         # Connect row activation signal
         self.list_box.connect("row-activated", self._on_row_activated)
         
@@ -414,15 +415,17 @@ class LoadingWidget(Gtk.Box):
     """A loading indicator widget with spinner and optional text."""
     
     def __init__(self, text: str = "Loading...", show_spinner: bool = True):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.set_halign(Gtk.Align.CENTER)
         self.set_valign(Gtk.Align.CENTER)
+        self.set_margin_top(10)
+        self.set_margin_bottom(10)
         self.add_css_class("loading-widget")
         
         if show_spinner:
             # Create spinner
             self.spinner = Gtk.Spinner()
-            self.spinner.set_size_request(32, 32)
+            self.spinner.set_size_request(24, 24)
             self.spinner.start()
             self.append(self.spinner)
         
